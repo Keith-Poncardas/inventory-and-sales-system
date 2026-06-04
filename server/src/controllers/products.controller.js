@@ -116,12 +116,30 @@ async function update(req, res) {
 
 // DELETE /api/products/:id
 async function remove(req, res) {
+  const { id } = req.params;
   try {
-    const deleted = await db('products').where({ id: req.params.id }).del();
+    const deleted = await db.transaction(async (trx) => {
+      // Verify the product exists first
+      const product = await trx('products').where({ id }).first();
+      if (!product) return null;
+
+      // Remove dependent rows that use RESTRICT (order matters)
+      await trx('stock_movements').where({ product_id: id }).del();
+      await trx('sale_items').where({ product_id: id }).del();
+      await trx('inventory').where({ product_id: id }).del();
+
+      // Now safe to delete the product
+      await trx('products').where({ id }).del();
+      return true;
+    });
+
     if (!deleted) return res.status(404).json({ message: 'Product not found' });
     res.json({ message: 'Product deleted' });
   } catch (err) {
     console.error(err);
+    if (err.code === '23001' || err.code === '23503') {
+      return res.status(409).json({ message: 'Cannot delete product: it is referenced by other records.' });
+    }
     res.status(500).json({ message: 'Server error' });
   }
 }
